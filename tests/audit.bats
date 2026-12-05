@@ -67,12 +67,25 @@ status_of() { jq -r --arg id "$1" '.results[] | select(.id==$id).status' <<<"$ou
   [ "$(status_of sshd.password)" = fail ]
 }
 
-@test "ufw off module gives warn" {
+@test "firewall module off: no ufw result at all" {
   stub sbin ufw 1
   VPS_MODULES="base" audit_json
   echo "$output"
-  [ "$(status_of ufw.active)" = warn ]
-  jq -e '.results[] | select(.id=="ufw.active").message | contains("module firewall is off")' <<<"$output"
+  [ -z "$(status_of ufw.active)" ]
+}
+
+@test "a failing check of another module that is off gives warn" {
+  stub_script bin systemctl <<'SC'
+case "$*" in
+  *"is-active --quiet fail2ban"*) exit 3 ;;
+  *"-p Result"*) echo success ;;
+  *"-p LastTriggerUSec"*) date -d '-1 hour' '+%a %Y-%m-%d %H:%M:%S %Z' ;;
+esac
+exit 0
+SC
+  VPS_MODULES="base" audit_json
+  [ "$(status_of fail2ban.running)" = warn ]
+  jq -e '.results[] | select(.id=="fail2ban.running").message | contains("module fail2ban is off")' <<<"$output"
 }
 
 @test "ufw inactive with module on gives fail" {

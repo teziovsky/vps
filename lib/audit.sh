@@ -287,7 +287,8 @@ audit_keys() {
 audit_run_checks() {
   audit_check ssh-harden  sshd.password "sshd: password login disabled" audit_sshd_is passwordauthentication no
   audit_check ssh-harden  sshd.root "sshd: root login disabled" audit_sshd_is permitrootlogin "${SSH_PERMIT_ROOT}"
-  audit_check firewall    ufw.active "ufw active" audit_ufw_active
+  # A profile without the firewall module means "no ufw here" by design: no result at all.
+  if module_enabled firewall; then audit_check firewall ufw.active "ufw active" audit_ufw_active; fi
   audit_check fail2ban    fail2ban.running "fail2ban running" systemctl is-active --quiet fail2ban
   audit_check auto-updates updates.auto "unattended upgrades scheduled" systemctl is-enabled --quiet apt-daily-upgrade.timer
   audit_check base        base.clock "clock synchronised" audit_clock_synced
