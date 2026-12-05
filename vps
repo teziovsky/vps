@@ -2,25 +2,85 @@
 # vps — keep this server configured, hardened and up to date.
 set -euo pipefail
 
-SELF="$(readlink -f "${BASH_SOURCE[0]}")"
-export VPS_ROOT="$(dirname "$SELF")"
+# Resolve the repo dir without `readlink -f` (macOS bash 3.2 / BSD readlink); follows symlinks.
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  _l="$(readlink "$SELF")"
+  case "$_l" in /*) SELF="$_l" ;; *) SELF="$(dirname "$SELF")/$_l" ;; esac
+done
+VPS_ROOT="$(cd "$(dirname "$SELF")" && pwd -P)"
+SELF="$VPS_ROOT/$(basename "$SELF")"
+export VPS_ROOT
+# Workstation commands: no bash-4 libs, handled before anything is sourced.
+case "${1:-}" in -H|push) exec bash "$VPS_ROOT/lib/remote.sh" "$@" ;; esac
+# Everything below needs bash 4+. On an older bash (macOS /bin/bash) explain what works here.
+if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  ws_usage() {
+    cat <<'USAGE'
+Usage on this workstation (bash < 4):
+  vps -H <hosts> <cmd>    run <cmd> over ssh on aliases (a,b or all = ~/.config/vps/remotes)
+  vps push [--no-test]    test, git push (vps and hosts repo), then pull on all remotes
+
+Other commands run on the servers: vps -H <host> help
+USAGE
+  }
+  case "${1:-}" in
+    help|-h|--help|'') ws_usage; exit 0 ;;
+    *) ws_usage >&2; exit 2 ;;
+  esac
+fi
 # shellcheck source=lib/common.sh
 source "$VPS_ROOT/lib/common.sh"
+# shellcheck source=lib/notify.sh
+source "$VPS_ROOT/lib/notify.sh"
+# shellcheck source=lib/audit.sh
+source "$VPS_ROOT/lib/audit.sh"
+# shellcheck source=lib/sync.sh
+source "$VPS_ROOT/lib/sync.sh"
+# shellcheck source=lib/status.sh
+source "$VPS_ROOT/lib/status.sh"
+# shellcheck source=lib/ports.sh
+source "$VPS_ROOT/lib/ports.sh"
+# shellcheck source=lib/keys.sh
+source "$VPS_ROOT/lib/keys.sh"
+# shellcheck source=lib/users.sh
+source "$VPS_ROOT/lib/users.sh"
 
 usage() {
   cat <<USAGE
 Usage: vps <command>
 
-  apply [module...]   run the profile's modules (or only the named ones); safe to repeat
-                      add --dry-run to preview the plan without changing anything
-  audit               check security and health; exit 1 on any failure
-  update              apt upgrade, bun/claude/plugins, then pull this repo and re-apply
-  links               check the dotfile symlinks; relink any that are missing or wrong
+Setup and updates
+  apply [module...] [--dry-run]   run the profile's modules (or the named ones); safe to repeat
+  update [--yes]      apt full-upgrade (asks before removals), bun/claude, pull, re-apply
+  pull                fast-forward this repo and the hosts repo (never applies)
+  hosts sync [url]    pull ~/.config/vps/hosts, or clone it from <url>
+  reboot [--at HH:MM] [--yes]   reboot now or at a time (asks unless --yes)
+  links               check the dotfile symlinks; relink missing or wrong ones
   list                modules and whether the profile enables them
   profile [name]      show the active profile, or switch to another one
-  init [--dry-run]    interactive wizard: pick modules with checkboxes, save as a profile
+  init [--dry-run]    wizard: pick modules with checkboxes, save as a profile
 
-Profile: $VPS_PROFILE   (hosts/*.env; override per machine in $VPS_STATE_DIR/local.env)
+Checks (read-only)
+  audit [--json] [--notify]   security and health check; exit 1 on failure
+                              (--notify: Pushover message when the failing set changes)
+  status [--json]     one-screen health summary (no root, no network)
+  ports               public listening ports vs PORTS_EXPECTED
+  doctor              drift report: legacy files, orphans, duplicate keys, stale profiles
+
+Access
+  keys list           authorized_keys: managed and unmanaged keys with fingerprints
+  keys sync [--dry-run]   make the managed block match AUTHORIZED_KEYS_URL + hosts .keys file
+  user list           login users: sudo, docker, locked, key count
+  user add <name> [--sudo] [--docker] [--keys-url URL]   create a user with SSH keys
+  user lock <name>    lock the password, expire the account, shell nologin
+  user remove <name> [--purge] [--yes]   delete a user (--purge also removes the home)
+
+Workstation only
+  -H <hosts> <cmd>    run <cmd> over ssh on aliases (a,b or all = ~/.config/vps/remotes)
+  push [--no-test]    test, git push (vps and hosts repo), then pull on all remotes
+
+Profile: $VPS_PROFILE   (hosts/*.env; per-machine overrides in local.env)
 USAGE
 }
 
@@ -54,13 +114,19 @@ plan_note() {  # <module> -> a short hint on stdout (may be empty)
   esac
 }
 
-print_plan() {  # <module>... (already ordered)
-  local m note
-  log "dry run: profile $VPS_PROFILE, ${#} modules, nothing is changed"
+print_plan() {  # <module>... (already ordered; unsupported ones are listed as skipped)
+  local m note reason
+  local -a run=() skipped=()
   for m in "$@"; do
+    if reason="$(module_unsupported "$m")"; then skipped+=("$m ($reason)"); else run+=("$m"); fi
+  done
+  log "dry run: profile $VPS_PROFILE, ${#run[@]} modules, nothing is changed"
+  for m in "${run[@]+"${run[@]}"}"; do
     note="$(plan_note "$m" 2>/dev/null || true)"
     printf '  %-14s %s%s\n' "$m" "${MOD_DESC[$m]:-}" "${note:+  [$note]}"
   done
+  for m in "${skipped[@]+"${skipped[@]}"}"; do printf '  skipped: %s\n' "$m"; done
+  # shellcheck disable=SC2046  # word splitting folds the list onto one line
   echo "  not run:" $(comm -23 <(all_modules | sort) <(printf '%s\n' "$@" | sort))
 }
 
@@ -70,7 +136,13 @@ cmd_apply() {
   for a in "$@"; do
     case "$a" in -n|--dry-run) dry=1 ;; *) mods+=("$a") ;; esac
   done
-  ((${#mods[@]})) || read -ra mods <<<"$MODULES"
+  local explicit=0 r
+  if ((${#mods[@]})); then explicit=1
+  else
+    read -ra mods <<<"$EFFECTIVE_MODULES"
+    # modules the profile asks for but this environment cannot run: shown as skipped
+    for m in $MODULES; do module_unsupported "$m" >/dev/null && mods+=("$m"); done
+  fi
 
   # Sort into module order no matter how they were typed.
   local m file
@@ -83,7 +155,17 @@ cmd_apply() {
     module_file "$m" >/dev/null || die "unknown module: $m (see: vps list)"
   done
 
-  if ((dry)); then print_plan "${ordered[@]}"; return 0; fi
+  if ((dry)); then print_plan "${ordered[@]+"${ordered[@]}"}"; return 0; fi
+
+  local -a runnable=()
+  for m in "${ordered[@]+"${ordered[@]}"}"; do
+    if r="$(module_unsupported "$m")"; then
+      ((explicit)) && warn "skipping $m: $r"
+    else
+      runnable+=("$m")
+    fi
+  done
+  ordered=("${runnable[@]+"${runnable[@]}"}")
 
   mkdir -p "$VPS_STATE_DIR" "$HOME/.local/bin"
   ln -sfn "$SELF" "$HOME/.local/bin/vps"
@@ -112,15 +194,17 @@ cmd_apply() {
     warn "failed modules: ${failed[*]}  (re-run: vps apply ${failed[*]})"
     return 1
   fi
+  ((explicit)) || applied_stamp_write
   log "done — profile $VPS_PROFILE, ${#ordered[@]} modules"
-  [[ -f /var/run/reboot-required ]] && warn "reboot required"
+  [[ -f "${VPS_REBOOT_FILE:-/var/run/reboot-required}" ]] && warn "reboot required (vps reboot)"
   return 0
 }
 
 cmd_list() {
-  local m
+  local m r
   for m in $(all_modules); do
-    if module_enabled "$m"; then printf '  %-14s on\n' "$m"; else printf '  %-14s off\n' "$m"; fi
+    if r="$(module_unsupported "$m")"; then printf '  %-14s skip (%s)\n' "$m" "$r"
+    elif module_enabled "$m"; then printf '  %-14s on\n' "$m"; else printf '  %-14s off\n' "$m"; fi
   done
 }
 
@@ -154,6 +238,7 @@ declare -A MOD_DESC=(
   [dotfiles]="Symlink dotfiles from this repo into ~"
   [ssh-client]="SSH key for this server + authorized_keys"
   [ssh-harden]="Key-only SSH login, no root (refuses to lock you out)"
+  [sudo]="Passwordless sudo only for read-only audit commands"
   [tailscale]="Tailscale SSH (needs tailscale installed and logged in)"
   [firewall]="ufw: deny incoming except SSH and web ports"
   [fail2ban]="Ban hosts that hammer sshd"
@@ -166,6 +251,8 @@ declare -A MOD_DESC=(
   [claude]="Claude Code CLI"
   [docker]="Docker Engine with log rotation + weekly prune"
   [apps]="Clone your apps repo and install its CLI"
+  [repo-sync]="Hourly 'vps pull' timer and commit guard (servers only)"
+  [audit-timer]="Daily 'vps audit --notify' timer (Pushover on change)"
 )
 
 # gum (Bubble Tea) single static binary -> ~/.local/bin. Checksum-verified; plain prompts if it cannot be had.
@@ -225,7 +312,8 @@ ui_checklist() {  # <title> <selected modules> -> stdout: chosen modules, one pe
 preset_modules() {  # <preset> -> its MODULES
   case "$1" in
     current) echo "$MODULES" ;;
-    *) ( source "$VPS_ROOT/hosts/default.env"; source "$VPS_ROOT/hosts/$1.env"; echo "$MODULES" ) ;;
+    *)  # shellcheck disable=SC1090  # profile path is dynamic
+      ( source "$VPS_ROOT/hosts/default.env"; source "$VPS_ROOT/hosts/$1.env"; echo "$MODULES" ) ;;
   esac
 }
 
@@ -274,6 +362,7 @@ cmd_init() {
     removed="$(comm -23 <(tr ' ' '\n' <<<"$MODULES" | sort) <(tr ' ' '\n' <<<"$chosen" | sort) | paste -sd' ' -)"
     echo "  vs active profile ($VPS_PROFILE):  +[${added:-}]  -[${removed:-}]  (removed modules are not undone)"
     eval "$extra"   # so the plan notes reflect the wizard answers
+    # shellcheck disable=SC2046  # module names never contain whitespace; splitting is intended
     print_plan $(for m in $(all_modules); do [[ " $chosen " == *" $m "* ]] && echo "$m"; done)
     return 0
   fi
@@ -294,9 +383,31 @@ cmd_init() {
 }
 
 cmd_update() {
+  local yes=0 arg sim rem
+  for arg in "$@"; do
+    case "$arg" in
+      --yes|-y) yes=1 ;;
+      *) die "update: unknown option $arg" ;;
+    esac
+  done
   log "apt"
   as_root apt-get update -qq
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get -y -qq upgrade
+  sim="$(apt-get -s full-upgrade 2>&1)" || die "apt simulation failed:"$'\n'"$sim"
+  rem="$(grep '^Remv' <<<"$sim" || true)"
+  if [[ -n "$rem" ]]; then
+    warn "full-upgrade would remove packages:"
+    printf '%s\n' "$rem"
+    if ((!yes)); then
+      if [[ -t 0 ]]; then
+        ui_yesno "Proceed with the removals?" n || { warn "aborted"; exit 1; }
+      else
+        echo "aborting: package removals need confirmation (rerun on a terminal or pass --yes)" >&2
+        exit 1
+      fi
+    fi
+  fi
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get -y -qq \
+    -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
   as_root apt-get -y -qq autoremove >/dev/null
   if have bun; then log "bun";    bun upgrade 2>&1 | tail -1 || true; bun update -g --latest 2>&1 | tail -3 || true; fi
   if have claude; then log "claude"; claude update 2>&1 | tail -2 || true; fi
@@ -305,98 +416,160 @@ cmd_update() {
     [[ -d "$p/.git" ]] && git -C "$p" pull --ff-only -q || true
   done
   log "vps repo"
-  if git -C "$VPS_ROOT" pull --ff-only -q; then
+  is_git_repo "$(hosts_dir)" && { hosts_sync || warn "hosts repo not updated"; }
+  local rc=0
+  repo_pull "$VPS_ROOT" || rc=$?
+  if ((rc == 0 || rc == 2)); then
+    ((rc == 2)) && warn "repo has local changes; applying anyway"
     exec "$SELF" apply
   fi
-  warn "repo not fast-forwardable (local changes?); skipped apply"
-  [[ -f /var/run/reboot-required ]] && warn "reboot required"
+  warn "repo not updated; skipped apply"
+  [[ -f "${VPS_REBOOT_FILE:-/var/run/reboot-required}" ]] && warn "reboot required (vps reboot)"
   return 0
 }
 
-cmd_audit() {
-  local fails=0 warns=0
-  pass() { printf '  \033[32mpass\033[0m  %s\n' "$*"; }
-  bad()  { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fails=$((fails + 1)); }
-  meh()  { printf '  \033[33mwarn\033[0m  %s\n' "$*"; warns=$((warns + 1)); }
-  # check <module> <description> <command...>: FAIL when the module is enabled, warn otherwise
-  check() {
-    local mod="$1" what="$2"; shift 2
-    if "$@" >/dev/null 2>&1; then pass "$what"
-    elif module_enabled "$mod"; then bad "$what"
-    else meh "$what (module $mod is off)"; fi
-  }
-  # Capture first: `sshd -T | grep -q` dies of SIGPIPE under pipefail.
-  sshd_is() { local cfg; cfg="$(as_root sshd -T 2>/dev/null)" || return 1; grep -qix "$1 $2" <<<"$cfg"; }
-
-  log "audit: $(hostname) / profile $VPS_PROFILE"
-  check ssh-harden "sshd: password login disabled" sshd_is passwordauthentication no
-  check ssh-harden "sshd: root login disabled" sshd_is permitrootlogin "${SSH_PERMIT_ROOT}"
-  check firewall   "ufw active" bash -c 'as_root() { if ((EUID==0)); then "$@"; else sudo "$@"; fi; }; as_root ufw status | grep -q "Status: active"'
-  check fail2ban   "fail2ban running" systemctl is-active --quiet fail2ban
-  check auto-updates "unattended upgrades scheduled" systemctl is-enabled --quiet apt-daily-upgrade.timer
-  check base       "clock synchronised" bash -c '[[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == yes ]]'
-
-  local pending sec
-  pending="$(apt-get -s upgrade 2>/dev/null | grep -c '^Inst' || true)"
-  sec="$(apt-get -s upgrade 2>/dev/null | grep '^Inst' | grep -ci security || true)"
-  if ((sec > 0)); then bad "$sec security updates pending (vps update)"
-  elif ((pending > 0)); then meh "$pending updates pending (vps update)"
-  else pass "no pending updates"; fi
-
-  if [[ -f /var/run/reboot-required ]]; then meh "reboot required"; else pass "no reboot pending"; fi
-
-  local use
-  use="$(df --output=pcent / | tail -1 | tr -dc 0-9)"
-  if ((use >= 90)); then bad "root disk ${use}% full"
-  elif ((use >= 80)); then meh "root disk ${use}% full"
-  else pass "root disk ${use}% used"; fi
-
-  local failed_units
-  failed_units="$(systemctl --failed --no-legend 2>/dev/null | awk '{print $2}' | paste -sd' ' - || true)"
-  if [[ -n "$failed_units" ]]; then bad "failed units: $failed_units"; else pass "no failed systemd units"; fi
-
-  if have docker && docker info >/dev/null 2>&1; then
-    local unhealthy
-    unhealthy="$(docker ps --filter health=unhealthy --format '{{.Names}}' | paste -sd' ' - || true)"
-    if [[ -n "$unhealthy" ]]; then bad "unhealthy containers: $unhealthy"; else pass "no unhealthy containers"; fi
+cmd_reboot() {
+  local at="now" yes=0 f="${VPS_REBOOT_FILE:-/var/run/reboot-required}"
+  while (($#)); do
+    case "$1" in
+      --yes|-y) yes=1 ;;
+      --at) shift; [[ "${1:-}" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "reboot: --at needs HH:MM (24h)"; at="$1" ;;
+      *) die "reboot: unknown option $1" ;;
+    esac
+    shift
+  done
+  if [[ -f "$f" ]]; then
+    log "reboot required: $(tr '\n' ' ' <"$f.pkgs" 2>/dev/null || true)"
+  else
+    log "no reboot is pending"
   fi
-
-  local unlinked=0 lsrc ldst
-  while read -r lsrc ldst; do
-    [[ -L "$ldst" && "$(readlink "$ldst")" == "$lsrc" ]] || unlinked=$((unlinked + 1))
-  done < <(dotfile_links)
-  if ((unlinked)); then meh "$unlinked dotfiles not linked to the repo (vps links)"; else pass "dotfiles linked"; fi
-
-  if [[ -n "${BACKUP_PATH:-}" ]]; then
-    local newest age_h
-    newest="$(find "$BACKUP_PATH" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -1 || true)"
-    if [[ -z "$newest" ]]; then bad "backup: no files in $BACKUP_PATH"
+  is_lxc && log "this restarts the container"
+  if ((!yes)); then
+    if [[ -t 0 ]]; then
+      ui_yesno "Reboot ($at)?" n || { warn "aborted"; exit 1; }
     else
-      age_h=$(( ($(date +%s) - ${newest%.*}) / 3600 ))
-      if ((age_h > BACKUP_MAX_AGE_HOURS)); then bad "backup: newest file in $BACKUP_PATH is ${age_h}h old (limit ${BACKUP_MAX_AGE_HOURS}h)"
-      else pass "backup: newest file ${age_h}h old"; fi
+      echo "aborting: reboot needs confirmation (rerun on a terminal or pass --yes)" >&2
+      exit 1
     fi
   fi
-  if have docker && module_enabled docker && [[ "${DOCKER_PRUNE:-true}" == true ]]; then
-    systemctl is-enabled --quiet docker-prune.timer 2>/dev/null && pass "docker prune timer enabled" || meh "docker prune timer not enabled"
+  as_root shutdown -r "$at"
+}
+
+# ---- doctor (read-only drift report) ----------------------------------------
+# Files left behind by removed modules, relative to $HOME.
+ORPHANS=(
+  ".local/bin/codex"
+  ".config/systemd/user/hermes-gateway.service.d/isolation.conf"
+)
+
+doctor_size() { du -sh "$1" 2>/dev/null | cut -f1 || true; }
+
+# doctor_dupes <file>: "KEY: lines a, b" for every key assigned more than once.
+doctor_dupes() {
+  awk '
+    /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=/ {
+      k = $0; sub(/^[[:space:]]*(export[[:space:]]+)?/, "", k); sub(/=.*/, "", k)
+      n[k]++; l[k] = (k in l) ? l[k] ", " NR : NR
+      if (n[k] == 1) order[++c] = k
+    }
+    END { for (i = 1; i <= c; i++) if (n[order[i]] > 1) print order[i] ": lines " l[order[i]] }
+  ' "$1" 2>/dev/null || true
+}
+
+# shellcheck disable=SC2088  # the literal ~ in messages is display text, never expanded
+cmd_doctor() {
+  local found=0 f rel line size p hdir sysbin state ahead behind tool
+  local -a dfiles=()
+  section() { printf '%s\n' "$1"; found=0; }
+  finding() { found=1; printf '  %s\n' "$1"; }
+  endsection() { ((found)) || echo "  ok"; return 0; }
+
+  section "legacy dotfiles"
+  for f in .aliases .exports .functions .oh-my-zsh; do
+    if [[ -e "$HOME/$f" && ! -L "$HOME/$f" ]]; then
+      size="$(doctor_size "$HOME/$f")"
+      finding "$(printf '~/%s  %s  not a symlink; once checked, remove it: rm %s~/%s' "$f" "$size" "$([[ -d "$HOME/$f" ]] && echo '-r ')" "$f")"
+    fi
+  done
+  endsection
+
+  section "orphans"
+  for rel in "${ORPHANS[@]}"; do
+    if [[ -e "$HOME/$rel" || -L "$HOME/$rel" ]]; then
+      size="$(doctor_size "$HOME/$rel")"
+      finding "$(printf '~/%s  %s  rm ~/%s' "$rel" "$size" "$rel")"
+    fi
+  done
+  endsection
+
+  section "duplicate keys"
+  dfiles=("$VPS_STATE_DIR/local.env")
+  if [[ "$VPS_PROFILE" != default ]]; then
+    [[ -f "$VPS_STATE_DIR/hosts/$VPS_PROFILE.env" ]] && dfiles+=("$VPS_STATE_DIR/hosts/$VPS_PROFILE.env")
+    [[ -f "$VPS_ROOT/hosts/$VPS_PROFILE.env" ]] && dfiles+=("$VPS_ROOT/hosts/$VPS_PROFILE.env")
   fi
+  for f in "${dfiles[@]}"; do
+    [[ -f "$f" ]] || continue
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && finding "${f/#$HOME/\~}: $line"
+    done < <(doctor_dupes "$f")
+  done
+  endsection
 
-  log "listening on a public address (review):"
-  { ss -tlnH 2>/dev/null || true; } | awk '$4 !~ /^(127\.|\[::1\]|\[::ffff:127)/ {print "    " $4}' | sort -u
+  section "profiles"
+  hdir="$(hosts_dir)"
+  if [[ -d "$hdir" ]]; then
+    if [[ -e "$hdir/.git" ]]; then
+      while IFS= read -r line; do
+        [[ -n "$line" ]] && finding "hosts/${line:3}  uncommitted or untracked (${line:0:2}); commit it on the workstation"
+      done < <(git -C "$hdir" status --porcelain 2>/dev/null || true)
+    else
+      for p in "$hdir"/*.env; do
+        [[ -f "$p" && "${p##*/}" != "$VPS_PROFILE.env" ]] || continue
+        finding "hosts/${p##*/}  possibly stale (hosts dir is not a git repo; vps hosts sync <url>)"
+      done
+    fi
+  fi
+  endsection
 
-  echo
-  if ((fails)); then warn "$fails failed, $warns warnings"; return 1; fi
-  log "no failures, $warns warnings"
+  section "repos"
+  for p in "$VPS_ROOT" "$hdir"; do
+    is_git_repo "$p" || continue
+    read -r state ahead behind <<<"$(repo_state "$p")"
+    found=1
+    printf '  %s  %s, behind %s, ahead %s\n' "${p/#$HOME/\~}" "$state" "$behind" "$ahead"
+  done
+  endsection
+
+  section "binaries"
+  sysbin="${VPS_SYSTEM_BIN_DIR:-/usr/local/bin}"
+  # modules/60-shell.sh installs both tools to ~/.local/bin, so any system copy is a duplicate.
+  for tool in starship mcfly; do
+    if [[ -e "$sysbin/$tool" ]]; then
+      size="$(doctor_size "$sysbin/$tool")"
+      finding "$sysbin/$tool  $size  the repo installs $tool to ~/.local/bin; remove the old copy: sudo rm $sysbin/$tool"
+    fi
+  done
+  endsection
+  return 0
 }
 
 case "${1:-}" in
   apply)   shift; cmd_apply "$@" ;;
-  audit)   cmd_audit ;;
-  update)  cmd_update ;;
+  audit)   shift; cmd_audit "$@" ;;
+  status)  shift; cmd_status "$@" ;;
+  doctor)  cmd_doctor ;;
+  ports)   cmd_ports ;;
+  update)  shift; cmd_update "$@" ;;
+  reboot)  shift; cmd_reboot "$@" ;;
   links)   cmd_links ;;
   list)    cmd_list ;;
   profile) shift; cmd_profile "$@" ;;
   init)    shift; cmd_init "$@" ;;
+  pull)    cmd_pull ;;
+  keys)    shift; cmd_keys "$@" ;;
+  user)    shift; cmd_user "$@" ;;
+  hosts)   shift; cmd_hosts "$@" ;;
   -h|--help|help|"") usage ;;
   *) usage >&2; exit 2 ;;
 esac

@@ -22,7 +22,9 @@ if ! locale -a 2>/dev/null | grep -qi '^en_US.utf-\?8$'; then
   ok "generated en_US.UTF-8"
 fi
 
-if ((${SWAP_MB:-0} > 0)) && [[ -z "$(swapon --show --noheadings)" ]]; then
+if is_lxc; then
+  ok "swap: not possible in LXC"
+elif ((${SWAP_MB:-0} > 0)) && [[ -z "$(as_root swapon --show --noheadings)" ]]; then
   if as_root fallocate -l "${SWAP_MB}M" /swapfile 2>/dev/null; then
     as_root chmod 600 /swapfile
     as_root mkswap /swapfile >/dev/null

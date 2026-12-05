@@ -1,0 +1,5 @@
+#!/bin/sh
+# Servers only pull; commits are made on the workstation.
+[ "${VPS_ALLOW_COMMIT:-}" = 1 ] && exit 0
+echo "commits are made on the workstation; push from there (VPS_ALLOW_COMMIT=1 to override)" >&2
+exit 1

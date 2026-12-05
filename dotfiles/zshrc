@@ -9,8 +9,5 @@ ZSH_CONFIG="$HOME/.zsh_configs"
 [ -f "$ZSH_CONFIG/init.zsh" ] && source "$ZSH_CONFIG/init.zsh"
 
 
-# bun completions
-[ -s "/home/jakub/.bun/_bun" ] && source "/home/jakub/.bun/_bun"
-
 # ~/.local/bin on PATH
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac

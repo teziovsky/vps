@@ -2,7 +2,7 @@
 # sshd: key-only login, no root, limited users. Refuses to lock you out.
 source "$(dirname "$0")/../lib/common.sh"
 
-have sshd || apt_install openssh-server
+sbin_path sshd >/dev/null || apt_install openssh-server
 
 # Every allowed user must already hold a key, or password login going away would end the session.
 for u in $SSH_ALLOW_USERS; do
@@ -18,8 +18,8 @@ if ! grep -qE '^\s*Include\s+/etc/ssh/sshd_config.d/\*\.conf' /etc/ssh/sshd_conf
   as_root sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
 fi
 
-changed=0
-write_root_file "$conf" 644 <<CONF && changed=1 || true
+rc=0
+write_root_file "$conf" 644 <<CONF || rc=$?
 # Managed by vps (modules/20-ssh-harden.sh)
 PermitRootLogin $SSH_PERMIT_ROOT
 PasswordAuthentication no
@@ -34,6 +34,8 @@ AllowAgentForwarding no
 ClientAliveInterval 300
 ClientAliveCountMax 2
 CONF
+((rc != 2)) || die "could not write $conf"
+changed=0; ((rc != 0)) || changed=1
 
 as_root mkdir -p /run/sshd
 if ! as_root sshd -t; then

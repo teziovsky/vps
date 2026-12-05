@@ -15,19 +15,10 @@ if ! github_ssh_works; then
   cat "$key.pub"
 fi
 
-if [[ -n "${AUTHORIZED_KEYS_URL:-}" ]]; then
-  auth="$HOME/.ssh/authorized_keys"
-  touch "$auth"; chmod 600 "$auth"
-  if keys="$(curl -fsSL --max-time 15 "$AUTHORIZED_KEYS_URL")" && [[ -n "$keys" ]]; then
-    added=0
-    while IFS= read -r line; do
-      [[ "$line" == ssh-* || "$line" == ecdsa-* || "$line" == sk-* ]] || continue
-      grep -qxF "$line" "$auth" || { echo "$line" >>"$auth"; added=$((added + 1)); }
-    done <<<"$keys"
-    ok "authorized_keys: $added new key(s) from $AUTHORIZED_KEYS_URL"
-  else
-    warn "could not fetch $AUTHORIZED_KEYS_URL"
-  fi
+# Exact sync: the vps-managed block mirrors AUTHORIZED_KEYS_URL (+ the host .keys file); removals are revoked.
+source "$VPS_ROOT/lib/keys.sh"
+if [[ -n "${AUTHORIZED_KEYS_URL:-}" || -f "$VPS_STATE_DIR/hosts/$VPS_PROFILE.keys" ]]; then
+  keys_sync || warn "authorized_keys unchanged (could not build the key list)"
 fi
 
 # A clone made over https can push once GitHub accepts the key.

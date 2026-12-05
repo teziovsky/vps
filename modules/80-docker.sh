@@ -11,7 +11,7 @@ fi
 
 # Unrotated json logs are the classic way a small VPS disk fills up.
 if [[ ! -f /etc/docker/daemon.json ]]; then
-  write_root_file /etc/docker/daemon.json 644 <<'CONF' || true
+  write_root_file /etc/docker/daemon.json 644 <<'CONF' || (($? == 1)) || die "could not write /etc/docker/daemon.json"
 {
   "log-driver": "json-file",
   "log-opts": { "max-size": "10m", "max-file": "3" }
@@ -50,7 +50,8 @@ fi
 # requested address" if Docker starts before tailscale0 is up, and are not
 # retried. Hold Docker back (max 60s) until the Tailscale IPv4 exists.
 if have tailscale; then
-  write_root_file /etc/systemd/system/docker.service.d/10-wait-tailscale.conf 644 <<'UNIT' && as_root systemctl daemon-reload
+  rc=0
+  write_root_file /etc/systemd/system/docker.service.d/10-wait-tailscale.conf 644 <<'UNIT' || rc=$?
 [Unit]
 After=tailscaled.service
 Wants=tailscaled.service
@@ -58,12 +59,14 @@ Wants=tailscaled.service
 [Service]
 ExecStartPre=/bin/sh -c 'for i in $(seq 60); do tailscale ip -4 >/dev/null 2>&1 && exit 0; sleep 1; done; echo "tailscale IP not ready, starting docker anyway"'
 UNIT
+  ((rc != 2)) || die "could not write /etc/systemd/system/docker.service.d/10-wait-tailscale.conf"
+  ((rc != 0)) || as_root systemctl daemon-reload
 fi
 
 # Weekly prune of unused images, stopped containers and build cache older than a week.
 # Never touches volumes.
 if [[ "${DOCKER_PRUNE:-true}" == true ]]; then
-  write_root_file /etc/systemd/system/docker-prune.service 644 <<'UNIT' || true
+  write_root_file /etc/systemd/system/docker-prune.service 644 <<'UNIT' || (($? == 1)) || die "could not write /etc/systemd/system/docker-prune.service"
 [Unit]
 Description=Prune unused Docker data (managed by vps)
 After=docker.service
@@ -73,7 +76,7 @@ Requires=docker.service
 Type=oneshot
 ExecStart=/usr/bin/docker system prune --all --force --filter until=168h
 UNIT
-  write_root_file /etc/systemd/system/docker-prune.timer 644 <<'UNIT' || true
+  write_root_file /etc/systemd/system/docker-prune.timer 644 <<'UNIT' || (($? == 1)) || die "could not write /etc/systemd/system/docker-prune.timer"
 [Unit]
 Description=Weekly Docker prune (managed by vps)
 

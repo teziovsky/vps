@@ -2,7 +2,7 @@
 # Kernel network and memory hardening. ip_forward is left alone (Docker needs it).
 source "$(dirname "$0")/../lib/common.sh"
 
-write_root_file /etc/sysctl.d/99-vps.conf 644 <<'CONF' || true
+write_root_file /etc/sysctl.d/99-vps.conf 644 <<'CONF' || (($? == 1)) || die "could not write /etc/sysctl.d/99-vps.conf"
 # Managed by vps (modules/50-sysctl.sh)
 net.ipv4.tcp_syncookies = 1
 net.ipv4.conf.all.rp_filter = 1

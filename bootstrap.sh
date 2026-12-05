@@ -36,7 +36,8 @@ if [[ -s /root/.ssh/authorized_keys ]]; then
   chmod 600 "$home/.ssh/authorized_keys"
 fi
 
-# Passwordless sudo is the default for a key-only user; vps apply can tighten it (SUDO_NOPASSWD=no).
+# Passwordless sudo for a key-only user. The sudo module (SUDO_NOPASSWD=audit|all|no) narrows or keeps it,
+# and removes this file only once the user has a password.
 if [[ ! -f /etc/sudoers.d/90-vps-user ]]; then
   echo "$VPS_USER ALL=(ALL) NOPASSWD:ALL" >/etc/sudoers.d/90-vps-user.tmp
   chmod 440 /etc/sudoers.d/90-vps-user.tmp
