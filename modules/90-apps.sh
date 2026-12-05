@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A repo with an `apps` CLI (APPS_REPO). Needs GitHub SSH access (see ssh-client).
+# Clones the apps repo (APPS_REPO) and installs its `apps` CLI if it has one. Needs GitHub SSH access (see ssh-client).
 source "$(dirname "$0")/../lib/common.sh"
 
 [[ -n "$APPS_REPO" ]] || { ok "APPS_REPO not set; nothing to do"; exit 0; }
@@ -14,5 +14,10 @@ fi
 
 have docker && { docker network inspect proxy >/dev/null 2>&1 || docker network create proxy >/dev/null; }
 
-(cd "$APPS_DIR" && ./scripts/install.sh cli)
-ok "apps CLI ready. Next: 'apps clone', then restore state ('apps offsite restore state ~/restore && apps restore ~/restore/state')"
+# A repo with its own `apps` CLI installs it; a plain repo of compose stacks needs nothing more.
+if [[ -x "$APPS_DIR/scripts/install.sh" ]]; then
+  (cd "$APPS_DIR" && ./scripts/install.sh cli)
+  ok "apps CLI ready. Next: 'apps clone', then restore state ('apps offsite restore state ~/restore && apps restore ~/restore/state')"
+else
+  ok "$APPS_DIR ready (no apps CLI). Next: restore each app's .env and data, then 'docker compose up -d' in it"
+fi

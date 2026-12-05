@@ -47,7 +47,7 @@ Change a dotfile in `/opt/vps`, commit, push; on the other servers `vps update` 
 | `git` | falls back to plain `less` if delta is missing) |
 | `bun` / `claude` | the CLIs |
 | `docker` | Docker Engine, log rotation, docker group, lazydocker, weekly `docker system prune` timer (never volumes; `DOCKER_PRUNE=false` to skip) |
-| `apps` | clones the repo in `APPS_REPO` (if set) and installs its `apps` CLI |
+| `apps` | clones the repo in `APPS_REPO` (if set) and installs its `apps` CLI, if it has one |
 
 A failing module does not stop the run; `vps apply` lists what failed and how to retry.
 
