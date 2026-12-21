@@ -103,7 +103,9 @@ The broad rule is never removed while the user has no usable password, so you ca
 | `sysctl` | network/kernel hardening (leaves `ip_forward` for Docker) |
 | `shell` | zsh plugins, starship, mcfly, login shell → zsh |
 | `git` | git config and hooks; delta as pager (plain `less` if missing) |
-| `bun` / `claude` | the CLIs |
+| `bun` | Bun and pnpm |
+| `claude` | the Claude Code CLI |
+| `fnm` | fnm in `~/.local/share/fnm`, Node LTS as the default (an existing default is kept) |
 | `docker` | Docker Engine, log rotation, docker group, lazydocker, weekly `docker system prune` timer (never volumes; `DOCKER_PRUNE=false` to skip) |
 | `lxc-units` | masks units that cannot run in LXC (automatic there) |
 | `repo-sync` | servers: hourly `vps pull` timer and commit guard |

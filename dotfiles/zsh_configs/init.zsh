@@ -29,6 +29,19 @@ unset file
 # BUN COMPLETIONS
 [ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
 
+# FNM
+if [[ -x "$HOME/.local/share/fnm/fnm" ]]; then
+  export PATH="$HOME/.local/share/fnm:$PATH"
+  eval "$(fnm env --use-on-cd --shell zsh)"
+fi
+
+# PNPM
+export PNPM_HOME="$HOME/.local/share/pnpm"
+case ":$PATH:" in
+  *":$PNPM_HOME/bin:"*) ;;
+  *) export PATH="$PNPM_HOME/bin:$PATH" ;;
+esac
+
 # MCFLY
 if command -v mcfly &>/dev/null; then
   eval "$(mcfly init zsh)"
