@@ -107,6 +107,7 @@ The broad rule is never removed while the user has no usable password, so you ca
 | `claude` | the Claude Code CLI |
 | `fnm` | fnm in `~/.local/share/fnm`, Node LTS as the default (an existing default is kept) |
 | `docker` | Docker Engine, log rotation, docker group, lazydocker, weekly `docker system prune` timer (never volumes; `DOCKER_PRUNE=false` to skip) |
+| `openbot-firewall` | nftables table that keeps the OpenBot container off the host, LAN and tailnet (off by default) |
 | `lxc-units` | masks units that cannot run in LXC (automatic there) |
 | `repo-sync` | servers: hourly `vps pull` timer and commit guard |
 | `audit-timer` | daily `vps audit --notify` timer (off by default) |
