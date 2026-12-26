@@ -11,9 +11,9 @@ setup() {
   [[ "$output" == *"  openbot-firewall off"* ]]
 }
 
-@test "openbot-firewall only ever matches br-openbot" {
+@test "openbot-firewall only ever matches the OpenBot bridges" {
   f=/code/modules/85-openbot-firewall.sh
   bash -n "$f"
-  [ "$(grep -cE ' drop$' "$f")" -eq 3 ]
-  [ "$(grep -cE '^ +iifname "br-openbot" .*drop$' "$f")" -eq 3 ]
+  [ "$(grep -cE ' drop$' "$f")" -eq 5 ]
+  [ "$(grep -cE '^ +iifname "br-openbot(-apps)?" .*drop$' "$f")" -eq 5 ]
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Keeps the OpenBot container (bridge br-openbot) off the host, the LAN, the tailnet and other containers.
 # Off by default: add openbot-firewall to MODULES in the host profile, then `vps apply openbot-firewall`.
-# A separate nftables table: it does not touch ufw, Docker's rules or SSH, and matches only br-openbot.
+# A separate nftables table: it does not touch ufw, Docker's rules or SSH, and matches only br-openbot and
+# br-openbot-apps (internal network where OpenBot reaches its app gateway; nothing may leave it).
 source "$(dirname "$0")/../lib/common.sh"
 
 apt_install nftables
@@ -23,12 +24,14 @@ table inet openbot_firewall {
   chain input {
     type filter hook input priority -10; policy accept;
     iifname "br-openbot" drop
+    iifname "br-openbot-apps" drop
   }
   # Container -> LAN, tailnet, other containers (published ports are already rewritten to them here).
   chain forward {
     type filter hook forward priority -10; policy accept;
     iifname "br-openbot" ip daddr @blocked drop
     iifname "br-openbot" meta nfproto ipv6 drop
+    iifname "br-openbot-apps" oifname != "br-openbot-apps" drop
   }
 }
 NFT
