@@ -154,3 +154,8 @@ SH
   run zsh -fc 'ZSH_CONFIG=$HOME/.zsh_configs; source $ZSH_CONFIG/init.zsh'
   [[ "$output" != *fnm* ]]
 }
+
+@test "zshrc has the marker that stops bun from editing it" {
+  # ~/.zshrc is a symlink into the repo: without this exact line `bun upgrade` leaves the server clone dirty.
+  grep -qx '# bun completions' /code/dotfiles/zshrc
+}
