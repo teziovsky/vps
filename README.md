@@ -106,6 +106,7 @@ The broad rule is never removed while the user has no usable password, so you ca
 | `bun` | Bun and pnpm |
 | `claude` | the Claude Code CLI |
 | `fnm` | fnm in `~/.local/share/fnm`, Node LTS as the default (an existing default is kept) |
+| `browser-libs` | system libraries and a font for headless Chromium (T3 Code's preview, Playwright); installs no browser (off by default) |
 | `docker` | Docker Engine, log rotation, docker group, lazydocker, weekly `docker system prune` timer (never volumes; `DOCKER_PRUNE=false` to skip) |
 | `openbot-firewall` | nftables table that keeps the OpenBot container off the host, LAN and tailnet (off by default) |
 | `lxc-units` | masks units that cannot run in LXC (automatic there) |

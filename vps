@@ -249,6 +249,7 @@ declare -A MOD_DESC=(
   [git]="Per-machine git tweaks"
   [bun]="Bun runtime and pnpm"
   [fnm]="fnm with Node LTS as the default"
+  [browser-libs]="Libraries headless Chromium needs (no browser)"
   [claude]="Claude Code CLI"
   [docker]="Docker Engine with log rotation + weekly prune"
   [apps]="Clone your apps repo and install its CLI"
